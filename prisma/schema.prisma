@@ -1,0 +1,188 @@
+// =============================================================================
+//  more-than-panel — Prisma schema
+// =============================================================================
+//  Notes:
+//   • All monetary values are Decimal(18,6) — 6 fractional digits is the de-facto
+//     standard for SMM panels, where a single follower can cost $0.000123.
+//   • Money never flows without a `Transaction` row. The wallet's `balance`
+//     column is a denormalized cache; the `Transaction` table is the
+//     source of truth and is what auditors / refund flows query.
+//   • Use Prisma 5.x — required for the `@db.Decimal` runtime arithmetic used in
+//     the server action.
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Auth & wallet ───────────────────────────────────────────────────────────
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+model User {
+  id           String        @id @default(cuid())
+  email        String        @unique
+  passwordHash String
+  name         String?
+  role         UserRole      @default(USER)
+  apiKey       String        @unique @default(cuid()) // for the public reseller API
+  balance      Decimal       @default(0) @db.Decimal(18, 6)
+  orders       Order[]
+  transactions Transaction[]
+  tickets      Ticket[]
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@index([apiKey])
+}
+
+enum TransactionType {
+  DEPOSIT       // user topped up
+  ORDER_DEBIT   // order created → wallet debited
+  ORDER_REFUND  // order canceled or partial → wallet credited back
+  ADMIN_ADJUST  // manual correction by admin
+}
+
+// Append-only ledger. Never UPDATE or DELETE — issue a compensating row instead.
+model Transaction {
+  id        String          @id @default(cuid())
+  user      User            @relation(fields: [userId], references: [id])
+  userId    String
+  type      TransactionType
+  amount    Decimal         @db.Decimal(18, 6) // signed: negative = debit, positive = credit
+  balanceAfter Decimal      @db.Decimal(18, 6) // snapshot for fast statement rendering
+  order     Order?          @relation(fields: [orderId], references: [id])
+  orderId   String?
+  note      String?
+  createdAt DateTime        @default(now())
+
+  @@index([userId, createdAt])
+  @@index([orderId])
+}
+
+// ─── Providers & catalog ─────────────────────────────────────────────────────
+
+model Provider {
+  id             String    @id @default(cuid())
+  name           String
+  apiUrl         String
+  apiKey         String
+  // Default margin applied to every freshly synced service.
+  // Per-service override lives on Service.marginPercent.
+  marginPercent  Decimal   @default(50) @db.Decimal(6, 2) // e.g. 50.00 = +50%
+  enabled        Boolean   @default(true)
+  services       Service[]
+  orders         Order[]
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+}
+
+model Service {
+  id                String   @id @default(cuid())
+  provider          Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  providerId        String
+  providerServiceId String   // id used by the upstream provider
+  name              String
+  category          String?
+  // Provider-side rate, almost always quoted "per 1000 units" by SMM APIs.
+  providerRate      Decimal  @db.Decimal(18, 6)
+  // Our customer-facing rate per 1000 units (after margin).
+  rate              Decimal  @db.Decimal(18, 6)
+  // Optional per-service override of Provider.marginPercent.
+  marginPercent     Decimal? @db.Decimal(6, 2)
+  min               Int
+  max               Int
+  dripFeed          Boolean  @default(false)
+  refill            Boolean  @default(false)
+  cancel            Boolean  @default(false)
+  description       String?
+  visible           Boolean  @default(true) // admin can hide from storefront without deleting
+  orders            Order[]
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  // Critical for idempotent catalog sync: upsert by (providerId, providerServiceId).
+  @@unique([providerId, providerServiceId])
+  @@index([category])
+  @@index([visible])
+}
+
+// ─── Orders ──────────────────────────────────────────────────────────────────
+
+enum OrderStatus {
+  PENDING      // created locally, not yet sent to provider
+  IN_PROGRESS  // accepted by provider, work running
+  COMPLETED
+  PARTIAL      // provider delivered part of the volume; remainder refunded
+  CANCELED     // failed/rejected; full refund issued
+}
+
+model Order {
+  id              String        @id @default(cuid())
+  user            User          @relation(fields: [userId], references: [id])
+  userId          String
+  service         Service       @relation(fields: [serviceId], references: [id])
+  serviceId       String
+  provider        Provider?     @relation(fields: [providerId], references: [id])
+  providerId      String?
+  providerOrderId String?       // id returned by the upstream provider after `action=add`
+  link            String
+  quantity        Int
+  // Snapshot of the per-1000 rate at order time — protects against retroactive
+  // price changes when issuing partial refunds.
+  unitRate        Decimal       @db.Decimal(18, 6)
+  charge          Decimal       @db.Decimal(18, 6) // total $ debited from the wallet
+  status          OrderStatus   @default(PENDING)
+  startCount      Int?
+  remains         Int?
+  refundedAmount  Decimal       @default(0) @db.Decimal(18, 6) // for partial-refund accounting
+  lastSyncedAt    DateTime?
+  meta            Json?
+  transactions    Transaction[]
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@index([providerOrderId])
+}
+
+// ─── Support ─────────────────────────────────────────────────────────────────
+
+enum TicketStatus {
+  OPEN
+  ANSWERED
+  CLOSED
+}
+
+model Ticket {
+  id        String          @id @default(cuid())
+  user      User            @relation(fields: [userId], references: [id])
+  userId    String
+  subject   String
+  status    TicketStatus    @default(OPEN)
+  messages  TicketMessage[]
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  @@index([userId, status])
+}
+
+model TicketMessage {
+  id        String   @id @default(cuid())
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  ticketId  String
+  fromStaff Boolean  @default(false)
+  body      String
+  createdAt DateTime @default(now())
+
+  @@index([ticketId, createdAt])
+}
