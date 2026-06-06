@@ -157,13 +157,19 @@ export async function createOrderAction(raw: unknown): Promise<CreateOrderRespon
   }
 
   // 4) Call provider (outside DB tx — network is slow + retryable).
-  const client = new SmmProviderService({ apiUrl: providerApiUrl, apiKey: providerApiKey });
-
+  //    PROVIDER_DRY_RUN=true short-circuits the upstream call so QA orders
+  //    don't burn real money. Use it for end-to-end testing of the wallet
+  //    + order lifecycle without involving the provider.
   let providerResult;
-  try {
-    providerResult = await client.createOrder({ serviceId: providerServiceId, link, quantity });
-  } catch (e) {
-    providerResult = { ok: false as const, error: (e as Error).message };
+  if (process.env.PROVIDER_DRY_RUN === 'true') {
+    providerResult = { ok: true as const, providerOrderId: `DRY-${orderId.slice(0, 8)}` };
+  } else {
+    const client = new SmmProviderService({ apiUrl: providerApiUrl, apiKey: providerApiKey });
+    try {
+      providerResult = await client.createOrder({ serviceId: providerServiceId, link, quantity });
+    } catch (e) {
+      providerResult = { ok: false as const, error: (e as Error).message };
+    }
   }
 
   // 5a) Provider accepted.

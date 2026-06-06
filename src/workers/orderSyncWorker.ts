@@ -46,7 +46,9 @@ async function reconcileOnce(): Promise<{ checked: number; updated: number }> {
   const openOrders = await prisma.order.findMany({
     where: {
       status:          { in: OPEN_STATUSES },
-      providerOrderId: { not: null },
+      providerOrderId: { not: null, notIn: undefined },
+      // DRY-* orders are local-only smoke tests; nothing to reconcile.
+      NOT: { providerOrderId: { startsWith: 'DRY-' } },
     },
     include: { provider: true },
   });

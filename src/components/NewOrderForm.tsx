@@ -187,17 +187,32 @@ export function NewOrderForm({
             />
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[10px] uppercase tracking-widest text-white/40">
+              Categories ({categories.length - 1})
+            </span>
+            {activeCategory !== 'All' && (
+              <button
+                type="button"
+                onClick={() => setActiveCategory('All')}
+                className="text-[10px] uppercase tracking-widest text-sky-300 hover:text-sky-200"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+          <div className="max-h-[180px] space-y-0.5 overflow-y-auto rounded-xl border border-white/5 bg-white/[0.02] p-2 pr-1">
             {categories.map((cat) => (
               <button
                 key={cat}
                 type="button"
                 onClick={() => setActiveCategory(cat)}
+                title={cat}
                 className={clsx(
-                  'rounded-full border px-3 py-1 text-xs font-medium transition',
+                  'block w-full truncate rounded-md px-2 py-1 text-left text-xs font-medium transition',
                   activeCategory === cat
-                    ? 'border-sky-400/40 bg-sky-400/15 text-sky-200'
-                    : 'border-white/10 bg-white/[0.02] text-white/60 hover:bg-white/[0.06] hover:text-white',
+                    ? 'bg-sky-400/15 text-sky-200'
+                    : 'text-white/60 hover:bg-white/[0.04] hover:text-white',
                 )}
               >
                 {cat}
@@ -205,7 +220,13 @@ export function NewOrderForm({
             ))}
           </div>
 
-          <div className="max-h-[420px] space-y-1.5 overflow-y-auto pr-1">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[10px] uppercase tracking-widest text-white/40">
+              Services
+            </span>
+            <span className="text-[10px] text-white/30">{filtered.length}</span>
+          </div>
+          <div className="max-h-[340px] space-y-1.5 overflow-y-auto pr-1">
             {services === null && Array.from({ length: 6 }).map((_, i) => <SkeletonRow key={i} />)}
 
             {services !== null && filtered.length === 0 && (
